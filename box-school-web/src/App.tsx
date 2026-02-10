@@ -41,28 +41,39 @@ import PublicServicios from "./pages/public/Servicios";
 
 /** ✅ Guard genérico por roles */
 function RoleGuard({ allowed }: { allowed: string[] }) {
-  const { roles, loading } = useAuth();
-  if (loading) return null;
+  const { roles, loading, user } = useAuth();
 
-  const keys = (roles ?? []).map((r: any) => r?.key);
+  if (loading) return <div style={{ padding: 16 }}>Cargando...</div>;
+  if (!user) return <Navigate to="/login" replace />;
+
+  const keys = (roles ?? []).map((r: any) => r?.key).filter(Boolean);
+
+  // ✅ si aún no llegaron roles, espera (evita redirecciones falsas)
+  if (keys.length === 0) return <div style={{ padding: 16 }}>Cargando permisos...</div>;
+
   const ok = allowed.some((k) => keys.includes(k));
-
   if (!ok) return <Navigate to="/home" replace />;
+
   return <Outlet />;
 }
 
 /** ✅ Redirección inicial según rol */
 function HomeRedirect() {
   const { user, loading, roles } = useAuth();
-  if (loading) return null;
+
+  if (loading) return <div style={{ padding: 16 }}>Cargando...</div>;
   if (!user) return <Navigate to="/login" replace />;
 
-  const keys = (roles ?? []).map((r: any) => r?.key);
+  const keys = (roles ?? []).map((r: any) => r?.key).filter(Boolean);
+
+  // ✅ si aún no llegaron roles, espera (clave para no volver a /login)
+  if (keys.length === 0) return <div style={{ padding: 16 }}>Cargando permisos...</div>;
 
   if (keys.includes("admin")) return <Navigate to="/admin" replace />;
   if (keys.includes("attendance_controller")) return <Navigate to="/attendance" replace />;
   if (keys.includes("student")) return <Navigate to="/student" replace />;
 
+  // ✅ si logueó pero no tiene rol reconocido, lo mandamos a login (o podrías poner /no-access)
   return <Navigate to="/login" replace />;
 }
 

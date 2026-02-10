@@ -1,10 +1,10 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from "react";
 import * as auth from "../services/auth";
-import { getApiErrorMessage } from "../services/api";
+import { api, getApiErrorMessage } from "../services/api";
 
 export type Role = {
   id: number;
-  key: string; // admin | student | cashier | trainer ...
+  key: string;
   name: string;
 };
 
@@ -17,14 +17,58 @@ type AuthState = {
   isAdmin: boolean;
   isStudent: boolean;
 
-  signIn: (email: string, password: string) => Promise<void>;
+  signIn: (identifier: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
   refresh: () => Promise<void>;
 };
 
 const AuthContext = createContext<AuthState | null>(null);
 
-const TOKEN_KEY = "token"; // ✅ token Sanctum (Bearer)
+const TOKEN_KEY = "token";
+
+/** ✅ Aplica (o limpia) Authorization en Axios para siguientes requests (me, roles, etc.) */
+function applyTokenToApi(token: string | null) {
+  if (token && token.trim() && token !== "undefined" && token !== "null") {
+    api.defaults.headers.common.Authorization = `Bearer ${token.trim()}`;
+  } else {
+    delete api.defaults.headers.common.Authorization;
+  }
+}
+
+function extractToken(payload: any): string | null {
+  const t =
+    payload?.token ??
+    payload?.access_token ??
+    payload?.data?.token ??
+    payload?.data?.access_token ??
+    null;
+
+  return typeof t === "string" && t.trim() ? t.trim() : null;
+}
+
+// Soporta respuestas tipo:
+// A) { user, roles, token }
+// B) { roles, ...userFields }
+// C) { user: {...}, roles: [...] } (sin token)
+// D) { data: { user/roles/token... } }
+function extractUser(payload: any): any {
+  if (payload?.user) return payload.user;
+  if (payload?.data?.user) return payload.data.user;
+
+  const looksLikeUser =
+    payload && (payload.id || payload.name || payload.email || payload.dni);
+  if (looksLikeUser) return payload;
+
+  const looksLikeUserInData =
+    payload?.data && (payload.data.id || payload.data.name || payload.data.email || payload.data.dni);
+  return looksLikeUserInData ? payload.data : null;
+}
+
+function extractRoles(payload: any): Role[] {
+  const r = payload?.roles ?? payload?.data?.roles;
+  if (!Array.isArray(r)) return [];
+  return r as Role[];
+}
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<auth.User | null>(null);
@@ -36,35 +80,49 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setUser(null);
     setRoles([]);
     localStorage.removeItem(TOKEN_KEY);
-    // Si en tu app guardas user/roles, límpialos también (opcional)
     localStorage.removeItem("user");
     localStorage.removeItem("roles");
+    applyTokenToApi(null); // ✅ limpia header Authorization
   }
 
   function setAuthPayload(payload: any) {
-    setUser(payload?.user ?? null);
-    setRoles(Array.isArray(payload?.roles) ? payload.roles : []);
+    const u = extractUser(payload);
+    const r = extractRoles(payload);
+    setUser(u ?? null);
+    setRoles(r);
   }
 
   async function refresh() {
     setError(null);
 
+    // ✅ fallback visual: recupera cache local (si existe)
+    try {
+      const cachedUser = localStorage.getItem("user");
+      const cachedRoles = localStorage.getItem("roles");
+      if (cachedUser) setUser(JSON.parse(cachedUser));
+      if (cachedRoles) setRoles(JSON.parse(cachedRoles));
+    } catch {
+      // ignore
+    }
+
     const token = localStorage.getItem(TOKEN_KEY);
-    if (!token) {
-      // ✅ No hay token -> no intentamos /me (evita 401)
+    applyTokenToApi(token); // ✅ importantísimo para que /me lleve Bearer si existe
+
+    const canTryMe =
+      (token && token !== "undefined" && token !== "null" && token.trim() !== "") ||
+      api.defaults.withCredentials === true; // por si algún día usas cookies
+
+    if (!canTryMe) {
       setLoading(false);
-      setUser(null);
-      setRoles([]);
       return;
     }
 
     try {
-      const payload = await auth.me(); // { user, roles }
+      const payload = await auth.me(); // ideal: { user, roles }
       setAuthPayload(payload);
 
-      // opcional: cache
-      localStorage.setItem("user", JSON.stringify(payload.user ?? null));
-      localStorage.setItem("roles", JSON.stringify(payload.roles ?? []));
+      localStorage.setItem("user", JSON.stringify(extractUser(payload) ?? null));
+      localStorage.setItem("roles", JSON.stringify(extractRoles(payload)));
     } catch {
       clearAuth();
     } finally {
@@ -72,39 +130,55 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
-  async function signIn(email: string, password: string) {
-    setError(null);
-    setLoading(true);
 
+
+
+
+  async function signIn(identifier: string, password: string) {
+  setError(null);
+  setLoading(true);
+
+  try {
+    const payload = await auth.login(identifier, password);
+
+    const token = extractToken(payload);
+    if (token) localStorage.setItem(TOKEN_KEY, token);
+    else localStorage.removeItem(TOKEN_KEY);
+
+    applyTokenToApi(token);
+
+    // ✅ CLAVE: luego del login, trae el user+roles reales desde /auth/me
+    let finalPayload: any = payload;
     try {
-      const payload = await auth.login(email, password); // { token, user, roles }
-
-      // ✅ Guardar token para que axios lo mande (Bearer)
-      localStorage.setItem(TOKEN_KEY, payload.token);
-
-      // opcional cache
-      localStorage.setItem("user", JSON.stringify(payload.user ?? null));
-      localStorage.setItem("roles", JSON.stringify(payload.roles ?? []));
-
-      setAuthPayload(payload);
-    } catch (e) {
-      clearAuth();
-      setError(getApiErrorMessage(e));
-      throw e;
-    } finally {
-      setLoading(false);
+      finalPayload = await auth.me(); // { user, roles }
+    } catch {
+      // si falla /me, al menos usamos lo que vino en login
     }
+
+    setAuthPayload(finalPayload);
+
+    localStorage.setItem("user", JSON.stringify(extractUser(finalPayload) ?? null));
+    localStorage.setItem("roles", JSON.stringify(extractRoles(finalPayload)));
+  } catch (e) {
+    clearAuth();
+    setError(getApiErrorMessage(e));
+    throw e;
+  } finally {
+    setLoading(false);
   }
+}
+
+
+
+
 
   async function signOut() {
     setError(null);
     setLoading(true);
 
     try {
-      // si el token ya no existe, no pasa nada
       await auth.logout();
     } catch (e) {
-      // aunque falle logout, igual limpiamos local
       setError(getApiErrorMessage(e));
     } finally {
       clearAuth();
@@ -113,7 +187,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   useEffect(() => {
-    // ✅ Si hay token -> intenta recuperar sesión con /me
     refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

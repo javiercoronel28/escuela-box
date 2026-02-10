@@ -373,7 +373,7 @@ export default function Home() {
             loop
             playsInline
             preload="metadata"
-            poster="/hero/hero-poster.jpg"
+            poster="/hero/hero-poster.png"
             onCanPlay={() => setVideoReady(true)}
           >
             <source src="/hero/hero.mp4" type="video/mp4" />

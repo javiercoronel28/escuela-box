@@ -19,6 +19,9 @@ export default function LoginPage() {
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
 
+  // ✅ siempre usa el mismo "from" para evitar inconsistencias
+  const fromPath = (location.state as any)?.from?.pathname ?? "/home";
+
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const rafRef = useRef<number | null>(null);
 
@@ -128,19 +131,23 @@ export default function LoginPage() {
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    try {
-      // ✅ signIn retorna void y lanza error si falla
-      await signIn(identifier, password);
+    const id = identifier.trim();
 
-      const from = (location.state as any)?.from?.pathname ?? "/home";
-      navigate(from, { replace: true });
-    } catch {
-      // ✅ el error ya lo maneja AuthContext (error state)
+    // ✅ validación simple (evita 422 por campos vacíos)
+    if (!id || !password) return;
+
+    try {
+      await signIn(id, password);
+      navigate(fromPath, { replace: true });
+    } catch (err) {
+      // ✅ el mensaje se guarda en AuthContext (error),
+      // pero logueamos para ver el motivo real si persiste el problema.
+      console.log("LOGIN PAGE CATCH:", err);
     }
   };
 
-  // ✅ si ya está logueado, manda al home/redirect
-  if (!loading && user) return <Navigate to="/home" replace />;
+  // ✅ si ya está logueado, manda al destino correcto
+  if (!loading && user) return <Navigate to={fromPath} replace />;
 
   return (
     <div className="login-master-container">
@@ -164,7 +171,6 @@ export default function LoginPage() {
             <div className="orb-ring" aria-hidden="true" />
             <div className="orange-scanner" aria-hidden="true" />
 
-            {/* ✅ LOGO en public */}
             <div className="logo-wrap">
               <img className="login-logo" src="/hero/logo.png" alt="Logo" />
             </div>
